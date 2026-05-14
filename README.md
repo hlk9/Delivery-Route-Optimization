@@ -31,3 +31,28 @@ Chuyển file nhị phân sang định dạng XML để thư viện Python có t
 ``` bash
 osmium cat roads_only.osm.pbf -o map_data.osm
 ```
+### 3. Hướng dẫn chạy
+
+**Tạo venv python bằng cách**
+
+``` bash
+python3 -m venv ./venv
+```
+
+Sau đó chạy
+
+``` bash 
+source .venv/bin/activate
+```
+
+sau khi vào môi trường ảo, chạy  câu lệnh sau để cài packages
+
+``` bash
+ pip install -r requirements.txt 
+```
+
+Để khởi chạy, nhập 
+
+``` bash
+fastapi dev server.py
+```

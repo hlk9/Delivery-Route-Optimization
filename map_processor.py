@@ -8,7 +8,9 @@ class MapProcessor:
         self.graph = None
 
     def load_graph(self):
-        self.graph = ox.graph_from_xml(self.file_path)
+        G = ox.graph_from_xml(self.file_path)
+        nodes_with_data = [n for n, data in G.nodes(data=True) if 'x' in data and 'y' in data]
+        self.graph = G.subgraph(nodes_with_data).copy()
         return self.graph
 
     def extract_nodes(self):
@@ -21,8 +23,8 @@ class MapProcessor:
         edges_list = []
         for u, v, data in self.graph.edges(data=True):
             edge = MapEdge(
-                u=u, 
-                v=v, 
+                u=u,
+                v=v,
                 length=data.get('length', 0),
                 oneway=data.get('oneway', False)
             )

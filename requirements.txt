@@ -1,0 +1,2 @@
+fastapi[standard]
+osmnx>=1.9.0

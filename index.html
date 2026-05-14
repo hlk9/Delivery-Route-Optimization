@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8" />
+    <title>Lộ trình shipper (tham lam + A*)</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: system-ui, sans-serif; }
+        #container { display: flex; height: 100vh; }
+        #map { flex: 3; min-width: 200px; }
+        #log-panel {
+            flex: 1;
+            min-width: 300px;
+            max-width: 440px;
+            background: #1a252f;
+            color: #ecf0f1;
+            padding: 14px;
+            overflow-y: auto;
+            font-size: 13px;
+            line-height: 1.45;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        h3 { margin: 0; font-weight: 600; font-size: 15px; }
+        .hint { color: #95a5a6; font-size: 12px; margin: 0 0 6px; }
+        .btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
+        button {
+            cursor: pointer;
+            border: none;
+            border-radius: 6px;
+            padding: 8px 12px;
+            font-size: 12px;
+            font-weight: 600;
+            background: #34495e;
+            color: #ecf0f1;
+        }
+        button:hover { filter: brightness(1.08); }
+        button:disabled { opacity: 0.45; cursor: not-allowed; filter: none; }
+        button.primary { background: #2980b9; }
+        button.danger { background: #c0392b; }
+        button.ghost { background: transparent; border: 1px solid #7f8c8d; }
+        button.active-mode { outline: 2px solid #3498db; background: #2c3e50; }
+        #orders-panel {
+            border: 1px solid #34495e;
+            border-radius: 8px;
+            padding: 10px;
+            max-height: 220px;
+            overflow-y: auto;
+            background: rgba(0,0,0,0.2);
+        }
+        #orders-panel h4 { margin: 0 0 8px; font-size: 12px; color: #bdc3c7; text-transform: uppercase; letter-spacing: 0.04em; }
+        .order-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 8px;
+            margin-bottom: 6px;
+            background: rgba(255,255,255,0.06);
+            border-radius: 6px;
+            border-left: 3px solid #7f8c8d;
+        }
+        .order-row.pending { border-left-color: #f39c12; }
+        .order-row.picked { border-left-color: #3498db; }
+        .order-row.done { border-left-color: #27ae60; }
+        .order-meta { flex: 1; min-width: 0; }
+        .order-id { font-weight: 700; }
+        .order-st { font-size: 11px; color: #bdc3c7; margin-top: 2px; }
+        .log-entry {
+            margin-bottom: 6px;
+            border-left: 3px solid #3498db;
+            padding: 5px 8px;
+            background: rgba(255,255,255,0.04);
+            border-radius: 0 4px 4px 0;
+            font-size: 12px;
+        }
+        .log-entry.err { border-left-color: #e74c3c; }
+        #status { color: #bdc3c7; font-size: 12px; }
+        #logs { max-height: 180px; overflow-y: auto; flex-shrink: 0; }
+        .section-title { font-size: 12px; color: #95a5a6; margin-bottom: 4px; }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <div id="map"></div>
+        <div id="log-panel">
+            <h3>Lộ trình shipper</h3>
+            <p id="status">Chọn vị trí xuất phát trên bản đồ, thêm đơn (điểm lấy → điểm giao), rồi bấm <strong>Tìm đường</strong>.</p>
+
+            <div class="section-title">Thao tác</div>
+            <div class="btn-row">
+                <button type="button" id="btn-shipper" class="ghost">1 · Đặt shipper</button>
+                <button type="button" id="btn-add-order" class="ghost">2 · Thêm đơn</button>
+            </div>
+            <p class="hint" id="mode-hint">Bấm «Đặt shipper», sau đó bấm lên bản đồ.</p>
+
+            <div class="btn-row">
+                <button type="button" id="btn-route" class="primary" disabled>Tìm đường &amp; chạy</button>
+                <button type="button" id="btn-stop" disabled>Dừng mô phỏng</button>
+            </div>
+
+            <div id="orders-panel">
+                <h4>Chưa giao xong</h4>
+                <div id="orders-active">—</div>
+                <h4 style="margin-top:10px">Đã giao xong</h4>
+                <div id="orders-done">—</div>
+            </div>
+
+            <div class="section-title">Nhật ký</div>
+            <div id="logs"></div>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        const map = L.map('map').setView([21.047, 105.705], 14);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap'
+        }).addTo(map);
+
+        const shipperIcon = L.icon({
+            iconUrl: 'https://cdn-icons-png.flaticon.com/512/709/709790.png',
+            iconSize: [36, 36],
+            iconAnchor: [18, 36]
+        });
+        const shipperMarker = L.marker([21.047, 105.705], { icon: shipperIcon }).addTo(map);
+        shipperMarker.setOpacity(0.35);
+
+        let routeLayer = null;
+        const apiMarkers = [];
+        const planMarkers = [];
+        let draftPickupMarker = null;
+        let pendingPickup = null;
+        let orderCounter = 1;
+
+        /** @type {'idle'|'shipper'|'pickup'|'delivery'} */
+        let placementMode = 'idle';
+
+        /** Xuất phát (đã chọn) */
+        let shipper = null;
+
+        /** Đơn đang hoạch định / còn hiệu lực: { id, p_lat, p_lon, d_lat, d_lon } */
+        let orders = [];
+
+        /** Trạng thái theo id: PENDING | PICKED_UP | DELIVERED */
+        const orderStatus = {};
+
+        let moveInterval = null;
+        let isRunning = false;
+        let isFetching = false;
+
+        let pathData = [];
+        let eventAtStep = new Map();
+        let animationStep = 0;
+        const tickMs = 1000;
+
+        const btnShipper = document.getElementById('btn-shipper');
+        const btnAddOrder = document.getElementById('btn-add-order');
+        const btnRoute = document.getElementById('btn-route');
+        const btnStop = document.getElementById('btn-stop');
+        const modeHint = document.getElementById('mode-hint');
+        const ordersActiveEl = document.getElementById('orders-active');
+        const ordersDoneEl = document.getElementById('orders-done');
+        const statusEl = document.getElementById('status');
+
+        function getUndeliveredOrders() {
+            return orders.filter(o => (orderStatus[o.id] || 'PENDING') !== 'DELIVERED');
+        }
+
+        function refreshRunButton() {
+            btnRoute.disabled = !shipper || getUndeliveredOrders().length === 0 || isFetching || isRunning;
+        }
+
+        function apiUrl() {
+            if (location.protocol === 'file:') return 'http://127.0.0.1:8000/optimize-route';
+            return `${location.origin}/optimize-route`;
+        }
+
+        function setStatus(t) {
+            statusEl.textContent = t;
+        }
+
+        function addLog(message, cls = '') {
+            const logDiv = document.getElementById('logs');
+            const entry = document.createElement('div');
+            entry.className = 'log-entry' + (cls ? ' ' + cls : '');
+            entry.textContent = `[${new Date().toLocaleTimeString('vi-VN')}] ${message}`;
+            logDiv.prepend(entry);
+        }
+
+        function clearApiMarkers() {
+            apiMarkers.forEach(m => map.removeLayer(m));
+            apiMarkers.length = 0;
+        }
+
+        function clearPlanMarkers() {
+            planMarkers.forEach(m => map.removeLayer(m));
+            planMarkers.length = 0;
+        }
+
+        function clearSimulationLayers() {
+            if (routeLayer) {
+                map.removeLayer(routeLayer);
+                routeLayer = null;
+            }
+            clearApiMarkers();
+        }
+
+        function clearDraftPickup() {
+            if (draftPickupMarker) {
+                map.removeLayer(draftPickupMarker);
+                draftPickupMarker = null;
+            }
+            pendingPickup = null;
+        }
+
+        function redrawPlanMarkers() {
+            clearPlanMarkers();
+            orders.forEach((o) => {
+                const mk = (lat, lon, color, label) => {
+                    const c = L.circleMarker([lat, lon], {
+                        radius: 7,
+                        color,
+                        fillColor: color,
+                        fillOpacity: 0.8,
+                        weight: 2
+                    }).bindPopup(label);
+                    c.addTo(map);
+                    planMarkers.push(c);
+                };
+                mk(o.p_lat, o.p_lon, '#e67e22', `Lấy ${o.id}`);
+                mk(o.d_lat, o.d_lon, '#9b59b6', `Giao ${o.id}`);
+            });
+            if (shipper) {
+                const s = L.circleMarker([shipper.lat, shipper.lon], {
+                    radius: 9, color: '#27ae60', fillColor: '#27ae60', fillOpacity: 0.85, weight: 2
+                }).bindPopup('Xuất phát');
+                s.addTo(map);
+                planMarkers.push(s);
+            }
+        }
+
+        function syncModeButtons() {
+            btnShipper.classList.toggle('active-mode', placementMode === 'shipper');
+            btnAddOrder.classList.toggle('active-mode', placementMode === 'pickup' || placementMode === 'delivery');
+        }
+
+        function updateModeHint() {
+            if (placementMode === 'shipper') modeHint.textContent = 'Bấm trên bản đồ để đặt vị trí shipper.';
+            else if (placementMode === 'pickup') modeHint.textContent = 'Bấm điểm lấy hàng trên bản đồ.';
+            else if (placementMode === 'delivery') modeHint.textContent = 'Bấm điểm giao hàng trên bản đồ (hoàn tất một đơn).';
+            else modeHint.textContent = 'Có thể chỉnh lại shipper hoặc thêm đơn; bấm «Tìm đường» khi sẵn sàng.';
+            syncModeButtons();
+        }
+
+        function statusLabel(st) {
+            if (st === 'DELIVERED') return 'Đã giao xong';
+            if (st === 'PICKED_UP') return 'Đã lấy — đang giao';
+            return 'Chưa lấy hàng';
+        }
+
+        function renderOrdersList() {
+            ordersActiveEl.innerHTML = '';
+            ordersDoneEl.innerHTML = '';
+            if (!orders.length) {
+                ordersActiveEl.textContent = 'Chưa có đơn.';
+                ordersDoneEl.textContent = '—';
+                refreshRunButton();
+                return;
+            }
+            const act = orders.filter(o => (orderStatus[o.id] || 'PENDING') !== 'DELIVERED');
+            const done = orders.filter(o => orderStatus[o.id] === 'DELIVERED');
+
+            if (!act.length) ordersActiveEl.textContent = 'Không còn đơn đang xử lý.';
+            if (!done.length) ordersDoneEl.textContent = 'Chưa có đơn hoàn thành.';
+
+            function rowFor(o, st, { showCancel, showRemove }) {
+                const row = document.createElement('div');
+                row.className = 'order-row ' + (st === 'DELIVERED' ? 'done' : st === 'PICKED_UP' ? 'picked' : 'pending');
+                const meta = document.createElement('div');
+                meta.className = 'order-meta';
+                meta.innerHTML = `<div class="order-id">${o.id}</div><div class="order-st">${statusLabel(st)}</div>`;
+                row.appendChild(meta);
+                if (showCancel) {
+                    const cancelBtn = document.createElement('button');
+                    cancelBtn.type = 'button';
+                    cancelBtn.className = 'danger';
+                    cancelBtn.textContent = 'Hủy đơn';
+                    cancelBtn.disabled = isFetching;
+                    cancelBtn.addEventListener('click', () => cancelActiveOrder(o.id));
+                    row.appendChild(cancelBtn);
+                }
+                if (showRemove) {
+                    const rm = document.createElement('button');
+                    rm.type = 'button';
+                    rm.className = 'ghost';
+                    rm.style.padding = '6px 10px';
+                    rm.textContent = 'Hủy đơn';
+                    rm.title = 'Gỡ khỏi danh sách (đơn đã giao, không đổi lộ trình)';
+                    rm.addEventListener('click', () => removeDeliveredFromList(o.id));
+                    row.appendChild(rm);
+                }
+                return row;
+            }
+
+            act.forEach(o => {
+                const st = orderStatus[o.id] || 'PENDING';
+                ordersActiveEl.appendChild(rowFor(o, st, { showCancel: true, showRemove: false }));
+            });
+            done.forEach(o => {
+                const st = 'DELIVERED';
+                ordersDoneEl.appendChild(rowFor(o, st, { showCancel: false, showRemove: true }));
+            });
+            refreshRunButton();
+        }
+
+        function removeDeliveredFromList(orderId) {
+            orders = orders.filter(o => o.id !== orderId);
+            delete orderStatus[orderId];
+            addLog(`Đã gỡ đơn ${orderId} khỏi danh sách.`);
+            renderOrdersList();
+            redrawPlanMarkers();
+        }
+
+        function stopAnimation() {
+            if (moveInterval) {
+                clearInterval(moveInterval);
+                moveInterval = null;
+            }
+            isRunning = false;
+            btnStop.disabled = true;
+            refreshRunButton();
+        }
+
+        function getShipperLatLng() {
+            const ll = shipperMarker.getLatLng();
+            return { lat: ll.lat, lon: ll.lng };
+        }
+
+        function buildRequestBody() {
+            const pos = getShipperLatLng();
+            const undel = getUndeliveredOrders();
+            return {
+                shipper_lat: pos.lat,
+                shipper_lon: pos.lon,
+                orders: undel.map(o => ({
+                    id: o.id,
+                    p_lat: o.p_lat,
+                    p_lon: o.p_lon,
+                    d_lat: o.d_lat,
+                    d_lon: o.d_lon,
+                    already_picked_up: orderStatus[o.id] === 'PICKED_UP'
+                }))
+            };
+        }
+
+        async function fetchAndApplyRoute(isReroute) {
+            const undel = getUndeliveredOrders();
+            if (!undel.length) {
+                if (orders.length) {
+                    setStatus('Tất cả đơn còn lại đã giao — không cần tính đường thêm.');
+                    addLog('Không còn đơn chưa giao để tối ưu.');
+                } else {
+                    addLog('Không còn đơn nào.', 'err');
+                    setStatus('Thêm ít nhất một đơn để tìm đường.');
+                }
+                stopAnimation();
+                clearSimulationLayers();
+                isFetching = false;
+                renderOrdersList();
+                return false;
+            }
+
+            isFetching = true;
+            btnRoute.disabled = true;
+            renderOrdersList();
+
+            try {
+                const response = await fetch(apiUrl(), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(buildRequestBody())
+                });
+                if (!response.ok) {
+                    const errText = await response.text();
+                    throw new Error(errText || response.statusText);
+                }
+                const data = await response.json();
+                pathData = data.path || [];
+                eventAtStep = new Map((data.events || []).map(e => [e.step_index, e]));
+                animationStep = 0;
+
+                clearSimulationLayers();
+                clearPlanMarkers();
+                const latlngs = pathData.map(p => [p.lat, p.lon]);
+                if (latlngs.length) {
+                    routeLayer = L.polyline(latlngs, { color: '#2980b9', weight: 5, opacity: 0.88 }).addTo(map);
+                    map.fitBounds(routeLayer.getBounds(), { padding: [40, 40] });
+                }
+                if (Array.isArray(data.markers)) {
+                    for (const m of data.markers) {
+                        const color = m.kind === 'start' ? '#27ae60' : m.kind === 'pickup' ? '#e67e22' : '#9b59b6';
+                        const circle = L.circleMarker([m.lat, m.lon], {
+                            radius: 8,
+                            color,
+                            fillColor: color,
+                            fillOpacity: 0.75,
+                            weight: 2
+                        }).bindPopup(m.label || m.kind);
+                        circle.addTo(map);
+                        apiMarkers.push(circle);
+                    }
+                }
+
+                if (isReroute) addLog('Đã tính lại lộ trình sau hủy đơn.');
+                else addLog(`Lộ trình: ${pathData.length} điểm.`);
+                setStatus(data.algorithm || 'Đang chạy mô phỏng…');
+                isFetching = false;
+                refreshRunButton();
+                renderOrdersList();
+                return true;
+            } catch (e) {
+                isFetching = false;
+                refreshRunButton();
+                renderOrdersList();
+                addLog(String(e.message || e), 'err');
+                setStatus('Lỗi API — kiểm tra server.');
+                return false;
+            }
+        }
+
+        function startAnimationLoop() {
+            stopAnimation();
+            isRunning = true;
+            btnStop.disabled = false;
+            refreshRunButton();
+
+            moveInterval = setInterval(() => {
+                if (animationStep >= pathData.length) {
+                    stopAnimation();
+                    setStatus('Hoàn thành lộ trình mô phỏng.');
+                    addLog('Kết thúc mô phỏng.');
+                    refreshRunButton();
+                    renderOrdersList();
+                    return;
+                }
+
+                const c = pathData[animationStep];
+                shipperMarker.setLatLng([c.lat, c.lon]);
+                if (animationStep === 0 || animationStep % 22 === 0) map.panTo([c.lat, c.lon]);
+
+                const ev = eventAtStep.get(animationStep);
+                if (ev) {
+                    addLog(ev.msg);
+                    if (ev.action === 'PICKUP') orderStatus[ev.order_id] = 'PICKED_UP';
+                    if (ev.action === 'DELIVERY') orderStatus[ev.order_id] = 'DELIVERED';
+                    renderOrdersList();
+                } else if (animationStep > 0 && animationStep % 35 === 0) {
+                    addLog('Đang di chuyển…');
+                }
+
+                animationStep++;
+            }, tickMs);
+        }
+
+        async function runRoute() {
+            if (!shipper) {
+                addLog('Chưa đặt vị trí shipper.', 'err');
+                return;
+            }
+            if (!getUndeliveredOrders().length) {
+                addLog('Không có đơn chưa giao để tìm đường.', 'err');
+                return;
+            }
+            stopAnimation();
+            shipperMarker.setOpacity(1);
+            shipperMarker.setLatLng([shipper.lat, shipper.lon]);
+            renderOrdersList();
+
+            const ok = await fetchAndApplyRoute(false);
+            if (ok) startAnimationLoop();
+        }
+
+        async function cancelActiveOrder(orderId) {
+            if (orderStatus[orderId] === 'DELIVERED') return;
+
+            stopAnimation();
+            const pos = getShipperLatLng();
+            shipper = { lat: pos.lat, lon: pos.lon };
+
+            orders = orders.filter(o => o.id !== orderId);
+            delete orderStatus[orderId];
+            addLog(`Đã hủy đơn ${orderId}. Tính lại từ vị trí shipper hiện tại…`);
+
+            if (!orders.length) {
+                clearSimulationLayers();
+                setStatus('Không còn đơn — thêm đơn mới hoặc đặt lại shipper.');
+                renderOrdersList();
+                redrawPlanMarkers();
+                return;
+            }
+
+            renderOrdersList();
+            const ok = await fetchAndApplyRoute(true);
+            if (ok) startAnimationLoop();
+            else redrawPlanMarkers();
+        }
+
+        function setPlacementMode(mode) {
+            placementMode = mode;
+            updateModeHint();
+        }
+
+        btnShipper.addEventListener('click', () => {
+            if (isRunning || isFetching) return;
+            setPlacementMode('shipper');
+        });
+
+        btnAddOrder.addEventListener('click', () => {
+            if (isRunning || isFetching) return;
+            if (!shipper) {
+                addLog('Đặt shipper trước khi thêm đơn.', 'err');
+                return;
+            }
+            clearDraftPickup();
+            setPlacementMode('pickup');
+        });
+
+        btnRoute.addEventListener('click', () => runRoute());
+
+        btnStop.addEventListener('click', () => {
+            stopAnimation();
+            setStatus('Đã dừng mô phỏng.');
+            addLog('Người dùng dừng mô phỏng.');
+            refreshRunButton();
+            renderOrdersList();
+        });
+
+        map.on('click', (e) => {
+            const { lat, lng } = e.latlng;
+            if (placementMode === 'shipper') {
+                shipper = { lat, lon: lng };
+                shipperMarker.setLatLng([lat, lng]);
+                shipperMarker.setOpacity(1);
+                setPlacementMode('idle');
+                addLog('Đã đặt vị trí xuất phát shipper.');
+                refreshRunButton();
+                redrawPlanMarkers();
+                return;
+            }
+            if (placementMode === 'pickup') {
+                pendingPickup = { lat, lon: lng };
+                if (draftPickupMarker) map.removeLayer(draftPickupMarker);
+                draftPickupMarker = L.circleMarker([lat, lng], {
+                    radius: 8, color: '#f1c40f', fillColor: '#f1c40f', fillOpacity: 0.9, weight: 2
+                }).bindPopup('Điểm lấy (nháp)').addTo(map);
+                setPlacementMode('delivery');
+                return;
+            }
+            if (placementMode === 'delivery') {
+                if (!pendingPickup) return;
+                const id = 'DH' + String(orderCounter++).padStart(2, '0');
+                orders.push({
+                    id,
+                    p_lat: pendingPickup.lat,
+                    p_lon: pendingPickup.lon,
+                    d_lat: lat,
+                    d_lon: lng
+                });
+                orderStatus[id] = 'PENDING';
+                clearDraftPickup();
+                setPlacementMode('idle');
+                addLog(`Đã thêm đơn ${id} (lấy → giao).`);
+                refreshRunButton();
+                renderOrdersList();
+                redrawPlanMarkers();
+            }
+        });
+
+        updateModeHint();
+        renderOrdersList();
+    </script>
+</body>
+</html>

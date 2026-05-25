@@ -62,7 +62,8 @@ def optimize_route(req: MultiOrderRequest) -> Dict[str, Any]:
             }
         )
 
-    full_path, events = finder.optimize_multi_delivery_with_events(
+    # 🔥 ĐÃ SỬA: Hứng thêm biến node_distances từ thuật toán nhả về
+    full_path, events, node_distances = finder.optimize_multi_delivery_with_events(
         start_node_id, orders, nodes_dict
     )
 
@@ -110,9 +111,11 @@ def optimize_route(req: MultiOrderRequest) -> Dict[str, Any]:
             }
         )
 
+    # 🔥 ĐÃ SỬA: Bổ sung "node_distances" vào JSON trả về cho Frontend
     return {
         "path": route_coords,
         "events": events,
+        "node_distances": node_distances,
         "markers": markers,
         "algorithm": "Greedy (chi phí đường Dijkstra) + A* từng chặng",
     }

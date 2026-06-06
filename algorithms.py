@@ -93,10 +93,16 @@ class RouteFinder:
                     heappush(pq, (nd, v))
         return dist
 
+   # algorithms.py (Cập nhật đoạn cuối hàm optimize_multi_delivery_with_events)
+
     def optimize_multi_delivery_with_events(self, start_node_id, orders, nodes_dict):
         full_path = [start_node_id]
         events = []
         current_pos = start_node_id
+        
+        total_distance_meters = 0.0
+        # MẢNG MỚI: Node đầu tiên ứng với 0.0 mét đã đi
+        node_distances = [0.0] 
 
         while any(o.status != "DELIVERED" for o in orders):
             road_dist = self._dijkstra_distances_from(current_pos)
@@ -117,6 +123,7 @@ class RouteFinder:
             best_order = None
             action = None
             target_node = None
+            chosen_cost = float("inf")
 
             for cost, o, act, tid in candidates:
                 if cost == float("inf"):
@@ -127,25 +134,42 @@ class RouteFinder:
                     best_order = o
                     action = act
                     target_node = tid
+                    chosen_cost = cost
                     break
 
             if not segment or best_order is None:
                 break
 
+            # --- TÍNH TOÁN LŨY KẾ THEO TỪNG NODE TRONG SEGMENT ---
+            # Duyệt qua từng cặp node liên tiếp trong chặng để lấy chiều dài thực tế
+            for idx in range(len(segment) - 1):
+                u = segment[idx]
+                v = segment[idx + 1]
+                edge_w = self._min_edge_length(u, v)
+                if edge_w != float("inf") and edge_w > 0:
+                    total_distance_meters += edge_w
+                # Đổi sang Km và nạp vào mảng lịch sử node
+                node_distances.append(round(total_distance_meters / 1000.0, 3))
+
             full_path.extend(segment[1:])
+            segment_km = chosen_cost / 1000.0
+            total_km = total_distance_meters / 1000.0
             current_pos = target_node
+            
             if action == "PICKUP":
                 best_order.status = "PICKED_UP"
-                msg = f"Lấy hàng — Đơn {best_order.id}"
+                msg = f"📦 Lấy hàng — Đơn {best_order.id}"
             else:
                 best_order.status = "DELIVERED"
-                msg = f"Giao hàng — Đơn {best_order.id}"
+                msg = f"✅ Giao hàng — Đơn {best_order.id}"
 
             events.append({
                 "step_index": len(full_path) - 1,
                 "msg": msg,
                 "action": action,
                 "order_id": str(best_order.id),
+                "segment_distance_km": round(segment_km, 2)
             })
 
-        return full_path, events
+        # TRẢ VỀ THÊM MẢNG KHOẢNG CÁCH CHI TIẾT CỦA TỪNG NODE
+        return full_path, events, node_distances

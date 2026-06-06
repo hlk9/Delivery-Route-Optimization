@@ -3,11 +3,28 @@
 <head>
     <meta charset="utf-8" />
     <title>Lộ trình shipper (tham lam + A*)</title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="lib/leaflet/dist/leaflet.css" />
     <style>
         * { box-sizing: border-box; }
         body { margin: 0; font-family: system-ui, sans-serif; }
-        #container { display: flex; height: 100vh; }
+        
+        /* --- THANH DASHBOARD HIỂN THỊ RIÊNG THÔNG SỐ CẬP NHẬT LIÊN TỤC --- */
+        #dashboard {
+            height: 46px;
+            background: #2c3e50;
+            color: #ecf0f1;
+            display: flex;
+            align-items: center;
+            padding: 0 20px;
+            font-size: 13px;
+            font-weight: 700;
+            border-bottom: 2px solid #34495e;
+            gap: 40px;
+        }
+        #dashboard span { font-size: 15px; }
+
+        /* Tính lại chiều cao container trừ đi thanh dashboard */
+        #container { display: flex; height: calc(100vh - 46px); }
         #map { flex: 3; min-width: 200px; }
         #log-panel {
             flex: 1;
@@ -83,18 +100,23 @@
     </style>
 </head>
 <body>
+    <div id="dashboard">
+        <div>SHIPPER: <span id="live-action" style="color: #f1c40f;">Sẵn sàng</span></div>
+        <div>TỔNG QUÃNG ĐƯỜNG: <span id="total-distance" style="color: #2ecc71;">0.000</span> KM</div>
+    </div>
+
     <div id="container">
         <div id="map"></div>
         <div id="log-panel">
             <h3>Lộ trình shipper</h3>
-            <p id="status">Chọn vị trí xuất phát trên bản đồ, thêm đơn (điểm lấy → điểm giao), rồi bấm <strong>Tìm đường</strong>.</p>
+            <p id="status">Chọn vị trí xuất phát trên bản đồ, thêm đơn (điểm lấy , điểm giao), rồi bấm Tìm đường.</p>
 
             <div class="section-title">Thao tác</div>
             <div class="btn-row">
-                <button type="button" id="btn-shipper" class="ghost">1 · Đặt shipper</button>
-                <button type="button" id="btn-add-order" class="ghost">2 · Thêm đơn</button>
+                <button type="button" id="btn-shipper" class="ghost">Đặt shipper</button>
+                <button type="button" id="btn-add-order" class="ghost">Thêm đơn</button>
             </div>
-            <p class="hint" id="mode-hint">Bấm «Đặt shipper», sau đó bấm lên bản đồ.</p>
+            <p class="hint" id="mode-hint">Bấm Đặt shipper, sau đó bấm lên bản đồ.</p>
 
             <div class="btn-row">
                 <button type="button" id="btn-route" class="primary" disabled>Tìm đường &amp; chạy</button>
@@ -113,7 +135,7 @@
         </div>
     </div>
 
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="lib/leaflet/dist/leaflet.js"></script>
     <script>
         const map = L.map('map').setView([21.047, 105.705], 14);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -121,7 +143,7 @@
         }).addTo(map);
 
         const shipperIcon = L.icon({
-            iconUrl: 'https://cdn-icons-png.flaticon.com/512/709/709790.png',
+            iconUrl: 'assets/vehicle.png',
             iconSize: [36, 36],
             iconAnchor: [18, 36]
         });
@@ -135,16 +157,12 @@
         let pendingPickup = null;
         let orderCounter = 1;
 
-        /** @type {'idle'|'shipper'|'pickup'|'delivery'} */
         let placementMode = 'idle';
 
-        /** Xuất phát (đã chọn) */
         let shipper = null;
 
-        /** Đơn đang hoạch định / còn hiệu lực: { id, p_lat, p_lon, d_lat, d_lon } */
         let orders = [];
 
-        /** Trạng thái theo id: PENDING | PICKED_UP | DELIVERED */
         const orderStatus = {};
 
         let moveInterval = null;
@@ -153,8 +171,9 @@
 
         let pathData = [];
         let eventAtStep = new Map();
+        let nodeDistancesData = [];
         let animationStep = 0;
-        const tickMs = 1000;
+        const tickMs = 1000; 
 
         const btnShipper = document.getElementById('btn-shipper');
         const btnAddOrder = document.getElementById('btn-add-order');
@@ -251,7 +270,7 @@
             if (placementMode === 'shipper') modeHint.textContent = 'Bấm trên bản đồ để đặt vị trí shipper.';
             else if (placementMode === 'pickup') modeHint.textContent = 'Bấm điểm lấy hàng trên bản đồ.';
             else if (placementMode === 'delivery') modeHint.textContent = 'Bấm điểm giao hàng trên bản đồ (hoàn tất một đơn).';
-            else modeHint.textContent = 'Có thể chỉnh lại shipper hoặc thêm đơn; bấm «Tìm đường» khi sẵn sàng.';
+            else modeHint.textContent = 'Có thể chỉnh lại shipper hoặc thêm đơn; bấm Tìm đường khi sẵn sàng.';
             syncModeButtons();
         }
 
@@ -390,6 +409,7 @@
                 const data = await response.json();
                 pathData = data.path || [];
                 eventAtStep = new Map((data.events || []).map(e => [e.step_index, e]));
+                nodeDistancesData = data.node_distances || []; // Nhận mảng khoảng cách lũy kế từ API
                 animationStep = 0;
 
                 clearSimulationLayers();
@@ -441,6 +461,7 @@
                 if (animationStep >= pathData.length) {
                     stopAnimation();
                     setStatus('Hoàn thành lộ trình mô phỏng.');
+                    document.getElementById('live-action').innerText = "Đã hoàn thành!";
                     addLog('Kết thúc mô phỏng.');
                     refreshRunButton();
                     renderOrdersList();
@@ -451,13 +472,22 @@
                 shipperMarker.setLatLng([c.lat, c.lon]);
                 if (animationStep === 0 || animationStep % 22 === 0) map.panTo([c.lat, c.lon]);
 
+                // 🔥 CẬP NHẬT LIÊN TỤC: Nhảy số tổng quãng đường sau mỗi Node di chuyển
+                if (nodeDistancesData && nodeDistancesData[animationStep] !== undefined) {
+                    document.getElementById('total-distance').innerText = nodeDistancesData[animationStep].toFixed(3);
+                }
+
                 const ev = eventAtStep.get(animationStep);
                 if (ev) {
-                    addLog(ev.msg);
+                    // Cập nhật text hành động hiện tại lên Dashboard
+                    document.getElementById('live-action').innerText = ev.msg;
+                    
+                    addLog(`${ev.msg} (Chặng này đi: ${ev.segment_distance_km} Km)`);
                     if (ev.action === 'PICKUP') orderStatus[ev.order_id] = 'PICKED_UP';
                     if (ev.action === 'DELIVERY') orderStatus[ev.order_id] = 'DELIVERED';
                     renderOrdersList();
                 } else if (animationStep > 0 && animationStep % 35 === 0) {
+                    document.getElementById('live-action').innerText = "Đang di chuyển…";
                     addLog('Đang di chuyển…');
                 }
 
@@ -497,6 +527,8 @@
             if (!orders.length) {
                 clearSimulationLayers();
                 setStatus('Không còn đơn — thêm đơn mới hoặc đặt lại shipper.');
+                document.getElementById('total-distance').innerText = "0.000";
+                document.getElementById('live-action').innerText = "Sẵn sàng";
                 renderOrdersList();
                 redrawPlanMarkers();
                 return;
@@ -533,6 +565,7 @@
         btnStop.addEventListener('click', () => {
             stopAnimation();
             setStatus('Đã dừng mô phỏng.');
+            document.getElementById('live-action').innerText = "Đã dừng";
             addLog('Người dùng dừng mô phỏng.');
             refreshRunButton();
             renderOrdersList();

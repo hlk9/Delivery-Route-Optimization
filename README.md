@@ -56,3 +56,8 @@ sau khi vào môi trường ảo, chạy  câu lệnh sau để cài packages
 ``` bash
 fastapi dev server.py
 ```
+**Đối với Windows, nhập** 
+
+``` bash
+python -m fastapi dev server.py
+```

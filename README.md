@@ -39,10 +39,14 @@ osmium cat roads_only.osm.pbf -o map_data.osm
 python3 -m venv ./venv
 ```
 
-Sau đó chạy
+Sau đó chạy (Linux)
 
 ``` bash 
 source .venv/bin/activate
+```
+hoặc (Windows - cmd)
+``` bash
+venv\Scripts\activate.bat
 ```
 
 sau khi vào môi trường ảo, chạy  câu lệnh sau để cài packages
